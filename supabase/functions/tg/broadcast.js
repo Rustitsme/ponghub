@@ -38,15 +38,44 @@ async function allowedRecipients(db, ids) {
   return ids.filter(id => !blocked.has(String(id)));
 }
 
-async function deliver(tg, id, text, withOptOut) {
+function parseTournamentQr(attachment) {
+  const { png, url } = attachment;
+  if (typeof png !== 'string' || png.length > 360_000 || typeof url !== 'string' || url.length > 500) return null;
+  let bytes, link;
+  try {
+    bytes = Uint8Array.from(atob(png), char => char.charCodeAt(0));
+    link = new URL(url);
+  } catch { return null; }
+  const routeMatch = /^#\/tournament\/[0-9a-f-]{36}\?club=[0-9a-f-]{36}(?:&code=[a-z0-9%-]+)?$/i;
+  if (!['https://ponghub-club.vercel.app', 'https://ponghub-bay.vercel.app'].includes(link.origin) ||
+      link.username || link.password || link.pathname !== '/' || link.search || !routeMatch.test(link.hash)) return null;
+  const signature = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82];
+  if (bytes.length < 45 || signature.some((byte, i) => bytes[i] !== byte)) return null;
+  const header = new DataView(bytes.buffer);
+  const width = header.getUint32(16);
+  if (width !== header.getUint32(20) || width < 256 || width > 1600) return null;
+  return { image: new Blob([bytes], { type: 'image/png' }), url: link.href };
+}
+
+async function deliver(tg, id, text, withOptOut, qr) {
+  const keyboard = [];
+  if (qr) keyboard.push([{ text: 'Открыть турнир', url: qr.url }]);
+  if (withOptOut) keyboard.push([{ text: 'Отключить рассылку', callback_data: stop }]);
+  const markup = keyboard.length ? { inline_keyboard: keyboard } : null;
+  let method = 'sendMessage';
+  let payload = { chat_id: id, text, ...(markup ? { reply_markup: markup } : {}) };
+  if (qr) {
+    method = 'sendPhoto';
+    payload = new FormData();
+    payload.set('chat_id', String(id));
+    payload.set('caption', text);
+    payload.set('photo', qr.image, 'ponghub-qr.png');
+    payload.set('reply_markup', JSON.stringify(markup));
+  }
   try {
     let result;
     for (let attempt = 0; attempt < 2; attempt++) {
-      result = await tg('sendMessage', {
-        chat_id: id,
-        text,
-        ...(withOptOut ? { reply_markup: { inline_keyboard: [[{ text: 'Отключить рассылку', callback_data: stop }]] } } : {}),
-      }, AbortSignal.timeout(4500));
+      result = await tg(method, payload, AbortSignal.timeout(qr ? 8500 : 4500));
       if (result?.ok) return 'sent';
       const delay = result?.parameters?.retry_after;
       if (result?.error_code !== 429 || !Number.isInteger(delay) || delay < 1 || delay > 3 || attempt > 0) break;
@@ -80,9 +109,12 @@ export async function broadcast(db, tg, owner, body) {
     for (let i = 0; i < ids.length; i += pageSize) count += (await allowedRecipients(db, ids.slice(i, i + pageSize))).length;
     return { count };
   }
+  const qr = body.qr && typeof body.qr === 'object' ? parseTournamentQr(body.qr) : null;
+  if (body.qr != null && !qr) return { error: 'QR-код турнира не распознан. Выберите турнир ещё раз.', status: 400 };
+  const limit = qr ? 1024 : 3000;
   const text = typeof body.text === 'string' ? body.text.trim() : '';
-  if (!text || text.length > 3000) return { error: 'Введите сообщение до 3000 символов.', status: 400 };
-  if (body.action === 'broadcast-test') return { delivery: await deliver(tg, owner.telegram_id, text, false) };
+  if (!text || text.length > limit) return { error: `Введите сообщение до ${limit} символов.`, status: 400 };
+  if (body.action === 'broadcast-test') return { delivery: await deliver(tg, owner.telegram_id, text, false, qr) };
 
   const id = body.id;
   if (typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) {
@@ -107,7 +139,7 @@ export async function broadcast(db, tg, owner, body) {
     }
     counts.skipped += group.length - allowed.length;
     const start = Date.now();
-    const results = await Promise.all(allowed.map(recipient => deliver(tg, recipient, text, true)));
+    const results = await Promise.all(allowed.map(recipient => deliver(tg, recipient, text, true, qr)));
     for (const result of results) counts[result]++;
     if (i + 5 < ids.length) await new Promise(resolve => setTimeout(resolve, Math.max(0, 300 - (Date.now() - start))));
   }

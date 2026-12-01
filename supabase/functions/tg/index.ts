@@ -22,10 +22,11 @@ const cors = {
 const json = (d: unknown, status = 200) =>
   new Response(JSON.stringify(d), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
 
-async function tg(method: string, body: Record<string, unknown> = {}, signal?: AbortSignal) {
-  const r = await fetch(`https://api.telegram.org/bot${BOT}/${method}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal,
-  });
+async function tg(method: string, body: Record<string, unknown> | FormData = {}, signal?: AbortSignal) {
+  const payload = body instanceof FormData ? { body } : {
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  };
+  const r = await fetch(`https://api.telegram.org/bot${BOT}/${method}`, { method: 'POST', ...payload, signal });
   return await r.json();
 }
 

@@ -1199,10 +1199,11 @@ function openAnnounceForm(t = null) {
     sh.querySelectorAll('[data-pz]').forEach(b => b.onclick = () => { const v = f.prizes.value.trim(); f.prizes.value = v ? `${v}, ${b.dataset.pz}` : b.dataset.pz; f.prizes.focus(); });
   });
 }
-async function tourQr(t) {
+async function tournamentInviteLink(t) {
   const code = S.printCode?.club === S.club.id ? S.printCode.code : (S.printCode = { club: S.club.id, code: await S.store.inviteCode(S.club.id) }).code;
-  return makeQr(tourLink(t, code));
+  return tourLink(t, code);
 }
+async function tourQr(t) { return makeQr(await tournamentInviteLink(t)); }
 const qrName = s => (s || 'ponghub').toLowerCase().replace(/[^a-zа-яё0-9]+/gi, '-').replace(/^-|-$/g, '').slice(0, 40) || 'ponghub';
 const qrFile = t => `qr-${qrName(t.name || 'turnir')}`;
 async function downloadTourQr(t, kind) { return saveQr(await tourQr(t), qrFile(t), kind); }
@@ -2720,9 +2721,12 @@ async function openBroadcast() {
   if (!isFounder() || !S.store.tgCall) return;
   const { count } = await S.store.tgCall({ action: 'broadcast-preview' });
   if (route().name !== 'founder') return;
+  const tournaments = (S.data?.tournaments || []).filter(t => !t.is_test && ['open', 'active'].includes(t.status));
   openModal(`<div class="stack"><h3>Рассылка в Telegram</h3>
     <p class="muted small">Получателей в списке: <b>${count}</b>. В него входят пользователи с привязанным Telegram, которые не отключили рассылку.</p>
     <label>Сообщение<textarea id="tg-broadcast-text" rows="6" maxlength="3000" placeholder="Напишите объявление для игроков"></textarea></label>
+    ${tournaments.length ? `<label>QR-код турнира<select id="tg-broadcast-tournament"><option value="">Без QR-кода</option>${tournaments.map(t => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('')}</select></label>
+    <div id="tg-broadcast-attachment" hidden><img id="tg-broadcast-qr" width="128" height="128" alt="QR-код турнира"><small class="muted" style="display:block">В Telegram также появится кнопка «Открыть турнир». Подпись к QR-коду может содержать до 1024 символов.</small></div>` : ''}
     <div class="row-btns"><button type="button" class="btn" id="tg-broadcast-test">Пробное себе</button>
     <button type="button" class="btn primary" id="tg-broadcast-send" ${count ? '' : 'disabled'}>Отправить рассылку</button></div>
     <p class="small" role="status" id="tg-broadcast-status"></p></div>`, sheet => {
@@ -2730,20 +2734,61 @@ async function openBroadcast() {
     const test = sheet.querySelector('#tg-broadcast-test');
     const send = sheet.querySelector('#tg-broadcast-send');
     const status = sheet.querySelector('#tg-broadcast-status');
+    const tournament = sheet.querySelector('#tg-broadcast-tournament');
+    const attachment = sheet.querySelector('#tg-broadcast-attachment');
+    const image = sheet.querySelector('#tg-broadcast-qr');
+    let qr = null;
+    let loadingQr = false;
     let campaign = null;
     let sending = false;
+    if (tournament) tournament.onchange = async () => {
+      const t = tournaments.find(item => item.id === tournament.value);
+      qr = null;
+      attachment.hidden = true;
+      status.textContent = '';
+      message.maxLength = t ? 1024 : 3000;
+      if (!t) return;
+      loadingQr = true;
+      tournament.disabled = test.disabled = send.disabled = true;
+      status.textContent = 'Готовим QR-код…';
+      try {
+        const url = await tournamentInviteLink(t);
+        const code = await makeQr(url);
+        const blob = await qrPng(code, (code.getModuleCount() + 8) * 12);
+        const dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = reject;
+          reader.readAsDataURL(blob);
+        });
+        qr = { url, png: dataUrl.split(',')[1] };
+        image.src = dataUrl;
+        attachment.hidden = false;
+        status.textContent = 'QR-код прикреплён.';
+      } catch {
+        tournament.value = '';
+        message.maxLength = 3000;
+        status.textContent = 'Не удалось подготовить QR-код. Выберите турнир ещё раз.';
+      } finally {
+        loadingQr = false;
+        tournament.disabled = test.disabled = false;
+        send.disabled = !count;
+      }
+    };
     const run = async action => {
       const text = message.value.trim();
+      if (sending || loadingQr) return;
       if (!text) { status.textContent = 'Напишите сообщение.'; message.focus(); return; }
+      if (qr && text.length > 1024) { status.textContent = 'Сократите подпись к QR-коду до 1024 символов.'; message.focus(); return; }
       const mass = action === 'broadcast-send';
-      if (sending) return;
       if (mass && !campaign && !window.confirm(`Отправить сообщение игрокам через бота PongHub? В списке получателей: ${count}.`)) return;
       if (mass && !campaign) campaign = crypto.randomUUID();
       sending = true;
       test.disabled = send.disabled = message.disabled = true;
+      if (tournament) tournament.disabled = true;
       status.textContent = mass ? 'Отправляем…' : 'Отправляем пробное сообщение…';
       try {
-        const result = await S.store.tgCall({ action, text, ...(mass ? { id: campaign } : {}) });
+        const result = await S.store.tgCall({ action, text, ...(qr ? { qr } : {}), ...(mass ? { id: campaign } : {}) });
         if (!mass) {
           status.textContent = {
             sent: 'Пробное сообщение отправлено в ваш Telegram.',
@@ -2764,6 +2809,7 @@ async function openBroadcast() {
         sending = false;
         test.disabled = false;
         message.disabled = !!campaign;
+        if (tournament) tournament.disabled = !!campaign;
         send.disabled = !count || send.textContent === 'Рассылка завершена';
         if (campaign && !send.disabled) send.textContent = 'Проверить итог';
       }
