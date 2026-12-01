@@ -65,8 +65,21 @@ const db = {
 let handle;
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (url, options) => {
-  assert.match(String(url), /\/sendMessage$/);
-  sent.push(JSON.parse(options.body));
+  if (String(url).endsWith('/sendPhoto')) {
+    assert.ok(options.body instanceof FormData);
+    assert.equal(options.headers, undefined);
+    const photo = options.body.get('photo');
+    assert.equal(photo.type, 'image/png');
+    assert.equal(photo.name, 'ponghub-qr.png');
+    sent.push({
+      chat_id: Number(options.body.get('chat_id')),
+      caption: options.body.get('caption'),
+      reply_markup: JSON.parse(options.body.get('reply_markup')),
+    });
+  } else {
+    assert.match(String(url), /\/sendMessage$/);
+    sent.push(JSON.parse(options.body));
+  }
   return Response.json({ ok: true });
 };
 globalThis.__telegramBroadcastTest = {
@@ -112,6 +125,33 @@ test('test targets only the owner and repeating a campaign sends once', async ()
   assert.deepEqual(await (await invoke('broadcast-send', ownerId, payload)).json(), expected);
   assert.deepEqual(sent.slice(1).map(item => item.chat_id), [101, 103]);
   assert.ok(sent.slice(1).every(item => item.reply_markup.inline_keyboard[0][0].callback_data === 'ponghub_broadcast_stop'));
+});
+
+test('the QR arrives as one photo message with a caption and tournament button', async () => {
+  const url = 'https://ponghub-club.vercel.app/#/tournament/b0eefa40-131f-47b6-a52b-0082f41e42c8?club=ac475593-045a-423b-abf0-04e580056cd1&code=PQ9852';
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAAAAAB5Gfe6AAAB+klEQVR4nO3QQREAAAiAMPuX1hh7yBJwzD43OkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAK0BOkBrgA7QGqADtAboAO0Aag8O8sVuJwcAAAAASUVORK5CYII=';
+  const qr = { url, png };
+  const position = sent.length;
+  assert.equal((await invoke('broadcast-test', 'other-founder', { text: 'Турнир', qr })).status, 403);
+  assert.equal((await invoke('broadcast-test', ownerId, { text: 'Турнир', qr: { ...qr, url: 'https://example.test' } })).status, 400);
+  assert.equal((await invoke('broadcast-test', ownerId, { text: 'Турнир', qr: { ...qr, png: 'AA==' } })).status, 400);
+  assert.equal((await invoke('broadcast-test', ownerId, { text: 'x'.repeat(1025), qr })).status, 400);
+  assert.equal(sent.length, position);
+  assert.deepEqual(await (await invoke('broadcast-test', ownerId, { text: 'Пробный анонс', qr })).json(), { delivery: 'sent' });
+  assert.deepEqual(sent.at(-1), {
+    chat_id: 101, caption: 'Пробный анонс',
+    reply_markup: { inline_keyboard: [[{ text: 'Открыть турнир', url }]] },
+  });
+  const result = await invoke('broadcast-send', ownerId, { id: crypto.randomUUID(), text: 'Запись открыта', qr });
+  assert.equal((await result.json()).sent, 2);
+  assert.deepEqual(sent.slice(-2).map(item => item.chat_id), [101, 103]);
+  for (const item of sent.slice(-2)) {
+    assert.equal(item.caption, 'Запись открыта');
+    assert.deepEqual(item.reply_markup.inline_keyboard, [
+      [{ text: 'Открыть турнир', url }],
+      [{ text: 'Отключить рассылку', callback_data: 'ponghub_broadcast_stop' }],
+    ]);
+  }
 });
 
 test.after(() => {
