@@ -133,7 +133,8 @@ async function onChange(table: string, type: string, r: any, o: any, actor: stri
   if (table === 'announcements' && type === 'INSERT') {
     const text = String(r.body ?? '');
     const to = Array.isArray(r.recipients) && r.recipients.length ? r.recipients : all;
-    return send(except(to, r.created_by), { title: r.title ? `📢 ${r.title}` : to === all ? `📢 Объявление · ${cl.name}` : `✉️ Сообщение · ${cl.name}`, body: text.length > 180 ? text.slice(0, 177) + '…' : text, url: '#/inbox', tag: 'ann-' + r.id });
+    const url = r.tournament_id ? `#/tournament/${encodeURIComponent(r.tournament_id)}` : '#/inbox';
+    return send(except(to, r.created_by), { title: r.title ? `📢 ${r.title}` : to === all ? `📢 Объявление · ${cl.name}` : `✉️ Сообщение · ${cl.name}`, body: text.length > 180 ? text.slice(0, 177) + '…' : text, url, tag: 'ann-' + r.id });
   }
 
   if (table === 'challenges') {
