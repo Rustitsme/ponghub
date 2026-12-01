@@ -1560,16 +1560,21 @@ function viewInbox() {
         ${a.recipients?.length ? `<small class="ann-to">${isAdmin() ? '✉️ Для: ' + a.recipients.map(id => esc(P(id).nickname)).join(', ') : '✉️ Лично вам'}</small>` : ''}</div>
         ${isAdmin() ? `<button class="btn xs ghost danger" data-act="del-ann" data-id="${a.id}">Удалить</button>` : ''}</div>
       <p class="ann-body">${esc(a.body).replace(/\n/g, '<br>')}</p>
+      ${a.tournament_id && tById(a.tournament_id) ? `<a class="btn primary sm" href="#/tournament/${encodeURIComponent(a.tournament_id)}">Открыть турнир →</a>` : ''}
     </article>`).join('') || '<div class="empty">Объявлений пока нет</div>'}`;
 }
 
+const announcementTournaments = () => S.data.tournaments.filter(t => t.status === 'open' && !!t.is_test === !!S.testMode);
+
 function openAnnForm() {
+  const tournaments = announcementTournaments();
   const people = S.data.profiles.filter(p => p.status === 'approved' && p.id !== S.me.id).sort((a, b) => a.nickname.localeCompare(b.nickname));
   openModal(`<form data-form="ann" class="stack"><h3>📢 Новое объявление</h3>
     <div class="seg"><button type="button" class="on" data-to="all">👥 Всем</button><button type="button" data-to="some">✉️ Выбрать игроков</button></div>
     <div class="pick-list ann-pick" hidden>${people.map(p => `<label class="pick"><input type="checkbox" name="to" value="${p.id}"><span>${ava(p, 'xs')} ${esc(p.nickname)}</span></label>`).join('') || '<p class="muted small">Других участников пока нет</p>'}</div>
     <label>Заголовок<input name="title" maxlength="60" placeholder="Например: Турнир в пятницу"></label>
     <label>Текст<textarea name="body" rows="5" maxlength="1000" required placeholder="Что хотите сообщить"></textarea></label>
+    ${tournaments.length ? `<label>Кнопка «Открыть турнир»<select name="tournament_id"><option value="">Без кнопки</option>${tournaments.map(t => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('')}</select></label>` : ''}
     <p class="muted small" id="ann-hint">Получат все участники клуба: push-уведомлением и в ленте под колокольчиком.</p>
     <button class="btn primary" id="ann-send">Отправить всем</button></form>`, sh => {
     const f = sh.querySelector('form');
@@ -4890,7 +4895,12 @@ const FORMS = {
     const some = f.dataset.to === 'some';
     const to = fd.getAll('to');
     if (some && !to.length) throw new Error('Выберите хотя бы одного игрока');
-    await S.store.insert('announcements', { title: fd.get('title').trim() || null, body, created_by: S.me.id, recipients: some ? to : null, ...testFlag() });
+    const tournamentId = fd.get('tournament_id');
+    if (tournamentId && !announcementTournaments().some(t => t.id === tournamentId)) throw new Error('Запись на этот турнир уже закрыта. Выберите другой турнир.');
+    await S.store.insert('announcements', {
+      title: fd.get('title').trim() || null, body, created_by: S.me.id, recipients: some ? to : null,
+      ...(tournamentId ? { tournament_id: tournamentId } : {}), ...testFlag(),
+    });
     closeModal(); await refresh(); toast(some ? `Отправлено: ${to.length} ${plural(to.length, 'игроку', 'игрокам', 'игрокам')} ✉️` : 'Объявление отправлено всем 📢');
   },
   challenge: async (f, fd) => {
