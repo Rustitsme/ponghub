@@ -7,6 +7,7 @@
 // Telegram:    вебхук с сообщением «/start <код>» (проверяется секретным заголовком).
 // Нужен секрет функции TELEGRAM_BOT_TOKEN (токен бота от @BotFather).
 import { createClient } from 'npm:@supabase/supabase-js@2.50.0';
+import { broadcast, broadcastOwner, stopBroadcasts } from './broadcast.js';
 
 const SB_URL = Deno.env.get('SUPABASE_URL')!;
 const BOT = Deno.env.get('TELEGRAM_BOT_TOKEN') ?? '';
@@ -21,9 +22,9 @@ const cors = {
 const json = (d: unknown, status = 200) =>
   new Response(JSON.stringify(d), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
 
-async function tg(method: string, body: Record<string, unknown> = {}) {
+async function tg(method: string, body: Record<string, unknown> = {}, signal?: AbortSignal) {
   const r = await fetch(`https://api.telegram.org/bot${BOT}/${method}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal,
   });
   return await r.json();
 }
@@ -149,13 +150,28 @@ Deno.serve(async (req) => {
   if (hookHeader) {
     if (hookHeader !== (await secret('tg_webhook_secret'))) return json({ error: 'forbidden' }, 403);
     try {
-      if (body.callback_query) await onCallback(body.callback_query);
+      if (body.callback_query) {
+        if (!(await stopBroadcasts(sb, tg, body.callback_query))) await onCallback(body.callback_query);
+      }
       else await onMessage(body.message);
     } catch (e) { console.error('tg webhook', e); }
     return json({ ok: true });
   }
 
   try {
+    if (['broadcast-access', 'broadcast-preview', 'broadcast-test', 'broadcast-send'].includes(body?.action)) {
+      const user = await userFrom(req);
+      if (!user) return json({ error: 'Войдите в аккаунт' }, 401);
+      const owner = await broadcastOwner(sb, secret, user.id);
+      if (!owner) return json({ error: 'Рассылка доступна только владельцу' }, 403);
+      try {
+        const result = await broadcast(sb, tg, owner, body);
+        return 'error' in result ? json({ error: result.error }, result.status) : json(result);
+      } catch {
+        return json({ error: 'Сервис рассылки сейчас недоступен. Проверьте результат повторно.' }, 503);
+      }
+    }
+
     if (body.action === 'start') {
       const purpose = body.purpose === 'link' ? 'link' : 'login';
       let userId: string | null = null;

@@ -2656,11 +2656,12 @@ async function openInvite(code) {
 // ── панель создателя PongHub ──
 function viewFounder() {
   if (!isFounder()) return bare('<div class="empty">Раздел только для создателя PongHub</div>');
-  return bare(`<div class="page-h"><h1>Платформа PongHub</h1></div><div id="founder-box"><div class="empty">Загружаю…</div></div>`);
+  return bare(`<div class="page-h"><h1>Платформа PongHub</h1></div><div id="founder-broadcast" hidden></div><div id="founder-box"><div class="empty">Загружаю…</div></div>`);
 }
 async function renderFounder() {
   const box = document.getElementById('founder-box');
   if (!box) return;
+  renderBroadcastEntry();
   try {
     const [st, clubs, un] = await Promise.all([S.store.founderStats(), S.store.founderClubs(), S.store.founderUnassigned()]);
     if (!box.isConnected) return;
@@ -2701,6 +2702,75 @@ async function renderFounder() {
           <div class="pl-ctl"><a class="btn xs ghost" href="#/club/${c.id}">Страница</a><button class="btn xs ghost" data-act="founder-block" data-id="${c.id}" data-v="${c.blocked ? '0' : '1'}">${c.blocked ? 'Разблокировать' : 'Заблокировать'}</button>
           <button class="btn xs ghost danger" data-act="founder-delete" data-id="${c.id}" data-name="${esc(c.name)}">Удалить</button></div></div>`).join('') || '<div class="empty small">Клубов пока нет</div>'}</section>`;
   } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+
+async function renderBroadcastEntry() {
+  const box = document.getElementById('founder-broadcast');
+  if (!box || !isFounder() || !S.store.tgCall) return;
+  const userId = S.user?.id;
+  try {
+    const { available } = await S.store.tgCall({ action: 'broadcast-access' });
+    if (!available || !box.isConnected || S.user?.id !== userId) return;
+    box.innerHTML = '<section class="card"><button class="btn primary" data-act="broadcast-open">📣 Создать рассылку</button></section>';
+    box.hidden = false;
+  } catch { /* Пункт меню появляется только после подтверждения доступа сервером. */ }
+}
+
+async function openBroadcast() {
+  if (!isFounder() || !S.store.tgCall) return;
+  const { count } = await S.store.tgCall({ action: 'broadcast-preview' });
+  if (route().name !== 'founder') return;
+  openModal(`<div class="stack"><h3>Рассылка в Telegram</h3>
+    <p class="muted small">Получателей в списке: <b>${count}</b>. В него входят пользователи с привязанным Telegram, которые не отключили рассылку.</p>
+    <label>Сообщение<textarea id="tg-broadcast-text" rows="6" maxlength="3000" placeholder="Напишите объявление для игроков"></textarea></label>
+    <div class="row-btns"><button type="button" class="btn" id="tg-broadcast-test">Пробное себе</button>
+    <button type="button" class="btn primary" id="tg-broadcast-send" ${count ? '' : 'disabled'}>Отправить рассылку</button></div>
+    <p class="small" role="status" id="tg-broadcast-status"></p></div>`, sheet => {
+    const message = sheet.querySelector('#tg-broadcast-text');
+    const test = sheet.querySelector('#tg-broadcast-test');
+    const send = sheet.querySelector('#tg-broadcast-send');
+    const status = sheet.querySelector('#tg-broadcast-status');
+    let campaign = null;
+    let sending = false;
+    const run = async action => {
+      const text = message.value.trim();
+      if (!text) { status.textContent = 'Напишите сообщение.'; message.focus(); return; }
+      const mass = action === 'broadcast-send';
+      if (sending) return;
+      if (mass && !campaign && !window.confirm(`Отправить сообщение игрокам через бота PongHub? В списке получателей: ${count}.`)) return;
+      if (mass && !campaign) campaign = crypto.randomUUID();
+      sending = true;
+      test.disabled = send.disabled = message.disabled = true;
+      status.textContent = mass ? 'Отправляем…' : 'Отправляем пробное сообщение…';
+      try {
+        const result = await S.store.tgCall({ action, text, ...(mass ? { id: campaign } : {}) });
+        if (!mass) {
+          status.textContent = {
+            sent: 'Пробное сообщение отправлено в ваш Telegram.',
+            unavailable: 'Бот не может написать вам. Проверьте личный чат с ботом.',
+            failed: 'Telegram отклонил пробное сообщение.',
+            unknown: 'Telegram не подтвердил отправку. Проверьте чат.',
+          }[result.delivery] || 'Результат пробной отправки неизвестен.';
+        } else if (result.processing) {
+          status.textContent = 'Ожидаем итог отправки. Нажмите «Проверить итог» позже.';
+        } else {
+          status.textContent = `Принято Telegram: ${result.sent}. Недоступны: ${result.unavailable}. Ошибки: ${result.failed}. Без подтверждения: ${result.unknown}. Отписались: ${result.skipped}.`;
+          send.textContent = 'Рассылка завершена';
+          return;
+        }
+      } catch (e) {
+        status.textContent = e.message;
+      } finally {
+        sending = false;
+        test.disabled = false;
+        message.disabled = !!campaign;
+        send.disabled = !count || send.textContent === 'Рассылка завершена';
+        if (campaign && !send.disabled) send.textContent = 'Проверить итог';
+      }
+    };
+    test.onclick = () => run('broadcast-test');
+    send.onclick = () => run('broadcast-send');
+  });
 }
 
 // меню клубов из шапки
@@ -4375,6 +4445,7 @@ function openEventForm() {
 
 // ───────────── Обработчики ─────────────
 const ACT = {
+  'broadcast-open': el => busy(el, openBroadcast),
   close: () => closeModal(),
   go: el => go(el.dataset.href),
   refresh: el => busy(el, refresh),
